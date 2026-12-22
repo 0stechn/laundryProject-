@@ -224,6 +224,178 @@ CREATE  TABLE fault_report (
 -- =====================================================================
 
 
+-- BR3: slots do not overlap
+-- AFTER trigger: a row trigger cannot read its own table (ORA-04091)
+CREATE OR REPLACE TRIGGER trg_br3_slot_overlap
+AFTER INSERT OR UPDATE ON time_slot
+DECLARE
+  v_count NUMBER;
+BEGIN
+  SELECT COUNT(*) INTO v_count
+  FROM time_slot a, time_slot b
+  WHERE a.slot_id < b.slot_id
+    AND a.slot_start < b.slot_end
+    AND b.slot_start < a.slot_end;
+
+  IF v_count > 0 THEN
+    RAISE_APPLICATION_ERROR(-20003, 'BR3: Time slots cannot overlap.');
+  END IF;
+END;
+/
+
+-- BR4: one ACTIVE or ON_HOLD reservation per machine in a slot
+-- Other statuses give NULL, NULL and are not indexed, so a cancelled slot can be booked again
+CREATE UNIQUE INDEX uq_open_machine_slot ON reservation (
+  CASE WHEN reservation_status IN ('ACTIVE', 'ON_HOLD') THEN machine_id END,
+  CASE WHEN reservation_status IN ('ACTIVE', 'ON_HOLD') THEN slot_id END
+);
+
+-- BR5: one ACTIVE or ON_HOLD reservation per student in a slot
+-- AFTER trigger for the same reason as BR3
+CREATE OR REPLACE TRIGGER trg_br5_one_per_slot
+AFTER INSERT OR UPDATE ON reservation
+DECLARE
+  v_count NUMBER;
+BEGIN
+  SELECT COUNT(*) INTO v_count
+  FROM reservation a, reservation b
+  WHERE a.reservation_id < b.reservation_id
+    AND a.person_id = b.person_id
+    AND a.slot_id = b.slot_id
+    AND a.reservation_status IN ('ACTIVE', 'ON_HOLD')
+    AND b.reservation_status IN ('ACTIVE', 'ON_HOLD');
+
+  IF v_count > 0 THEN
+    RAISE_APPLICATION_ERROR(-20005,
+      'BR5: Student already has a reservation in this slot.');
+  END IF;
+END;
+/
+
+-- BR6: own dormitory only
+-- BR9: a new reservation starts as ACTIVE
+-- BR19: only students can reserve
+CREATE OR REPLACE TRIGGER trg_br6_own_dorm
+BEFORE INSERT OR UPDATE OF person_id, machine_id ON reservation
+FOR EACH ROW
+DECLARE
+  v_person_dorm  NUMBER;
+  v_machine_dorm NUMBER;
+  v_role         VARCHAR2(20);
+BEGIN
+  IF INSERTING AND :NEW.reservation_status != 'ACTIVE' THEN
+    RAISE_APPLICATION_ERROR(-20011,
+      'BR9: A new reservation must be ACTIVE.');
+  END IF;
+
+  SELECT dorm_id, role INTO v_person_dorm, v_role
+  FROM person
+  WHERE person_id = :NEW.person_id;
+
+  SELECT dorm_id INTO v_machine_dorm
+  FROM machine
+  WHERE machine_id = :NEW.machine_id;
+
+  IF v_role != 'STUDENT' THEN
+    RAISE_APPLICATION_ERROR(-20019, 'BR19: Only students can make reservations.');
+  END IF;
+
+  IF v_person_dorm IS NULL OR v_person_dorm != v_machine_dorm THEN
+    RAISE_APPLICATION_ERROR(-20006,
+      'BR6: Machine is not in the dormitory of the student.');
+  END IF;
+END;
+/
+
+-- BR7 (reservation side)
+CREATE OR REPLACE TRIGGER trg_br7_reservation
+BEFORE INSERT OR UPDATE OF reservation_status, machine_id, slot_id ON reservation
+FOR EACH ROW
+WHEN (NEW.reservation_status IN ('ACTIVE', 'ON_HOLD'))
+DECLARE
+  v_start  DATE;
+  v_end    DATE;
+  v_status VARCHAR2(14);
+  v_count  NUMBER;
+BEGIN
+  SELECT slot_start, slot_end INTO v_start, v_end
+  FROM time_slot
+  WHERE slot_id = :NEW.slot_id;
+
+  IF INSERTING OR UPDATING('machine_id') OR UPDATING('slot_id')
+     OR :NEW.reservation_status = 'ACTIVE' THEN
+
+    IF EXTRACT(DAY FROM v_start) = 25 THEN
+      RAISE_APPLICATION_ERROR(-20007,
+        'BR7: No reservation on the 25th (routine maintenance day).');
+    END IF;
+
+    SELECT machine_status INTO v_status
+    FROM machine
+    WHERE machine_id = :NEW.machine_id;
+
+    IF v_status = 'INOPERABLE' THEN
+      -- accepted faults of this machine that are not repaired yet
+      SELECT COUNT(*) INTO v_count
+      FROM fault_report f
+      LEFT JOIN maintenance m ON m.maintenance_id = f.maintenance_id
+      WHERE f.machine_id = :NEW.machine_id
+        AND f.report_status = 'ACCEPTED'
+        AND m.end_at IS NULL;
+
+      -- on the 25th a machine without a fault can still be booked for other days
+      IF v_count > 0 OR EXTRACT(DAY FROM SYSDATE) != 25 THEN
+        RAISE_APPLICATION_ERROR(-20008, 'BR7: Machine is INOPERABLE.');
+      END IF;
+    END IF;
+  END IF;
+
+  IF :NEW.reservation_status = 'ACTIVE' THEN
+    SELECT COUNT(*) INTO v_count
+    FROM maintenance
+    WHERE machine_id = :NEW.machine_id
+      AND start_at < v_end
+      AND (end_at IS NULL OR end_at > v_start);
+
+    IF v_count > 0 THEN
+      RAISE_APPLICATION_ERROR(-20009,
+        'BR7: Slot overlaps a maintenance period of the machine.');
+    END IF;
+  END IF;
+END;
+/
+
+-- BR7 (maintenance side)
+-- An INOPERABLE machine is skipped: its reservations are handled by BR22
+CREATE OR REPLACE TRIGGER trg_br7_maintenance
+BEFORE INSERT OR UPDATE OF machine_id, start_at, end_at ON maintenance
+FOR EACH ROW
+DECLARE
+  v_status VARCHAR2(14);
+  v_count  NUMBER;
+BEGIN
+  SELECT machine_status INTO v_status
+  FROM machine
+  WHERE machine_id = :NEW.machine_id;
+
+  IF v_status != 'INOPERABLE' THEN
+    SELECT COUNT(*) INTO v_count
+    FROM reservation r, time_slot t
+    WHERE r.slot_id = t.slot_id
+      AND r.machine_id = :NEW.machine_id
+      AND r.reservation_status = 'ACTIVE'
+      AND t.slot_end > :NEW.start_at
+      AND (:NEW.end_at IS NULL OR t.slot_start < :NEW.end_at);
+
+    IF v_count > 0 THEN
+      RAISE_APPLICATION_ERROR(-20010,
+        'BR7: Cancel the ACTIVE reservations before this maintenance.');
+    END IF;
+  END IF;
+END;
+/
+
+
 -- =====================================================================
 -- 6. VIEWS                                                        -- TODO
 --    invoice_status_v (PAID / WAITING / PENDING / OVERDUE)
