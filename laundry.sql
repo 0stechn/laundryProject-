@@ -42,10 +42,10 @@ END;
 
 -- ---------- Level 1: no foreign keys ----------
 
-CREATE OR ALTER TABLE dormitory (
-  dorm_id        NUMBER,     
+CREATE  TABLE dormitory (
+  dorm_id NUMBER,     
   -- TODO: dorm_name (UNIQUE), location
-  dorm_name varchar(50)  UNIQUE NOT NULL, 
+  dorm_name varchar(50)  NOT NULL, 
   location varchar(100) NOT NULL, 
    CONSTRAINT pk_dormitory PRIMARY KEY(dorm_id),
    CONSTRAINT uq_dormitory_name UNIQUE(dorm_name)	 
@@ -53,27 +53,27 @@ CREATE OR ALTER TABLE dormitory (
 
 
 
-CREATE OR ALTER TABLE machine_type (  
-  type_name varchar(6),
+CREATE  TABLE machine_type (  
+  type_name varchar(6) UNIQUE NOT NULL, 
+  type_id NUMBER, 
   price_per_slot NUMBER NOT NULL, 
-  CONSTRAINT pk_type_label PRIMARY KEY(type_label),
-  CONSTRAINT ck_price_per_slot CHECK(price_per_slot > 0),
-  CONSTRAINT ck_type CHECK(type_name IN('WASHER','DRYER')
+  CONSTRAINT pk_type_label PRIMARY KEY(type_id),
+  CONSTRAINT ck_price_per_slot CHECK(price_per_slot > 0)
+  
 );
 
-CREATE OR ALTER TABLE time_slot (
-  slot_id        NUMBER,       
-  -- TODO: slot_start (UNIQUE), slot_end (> slot_start)         [BR2]
+CREATE  TABLE time_slot (
+  slot_id NUMBER,       
   slot_start DATE NOT NULL, 
   slot_end DATE NOT NULL,
   CONSTRAINT pk_time_slot PRIMARY KEY(slot_id),
-  CONSTRAINT ck_interval CHECK (slot_start < slot_end ),
+  CONSTRAINT ck_interval CHECK (slot_start < slot_end),
   CONSTRAINT uq_slot_start UNIQUE(slot_start,slot_end)
 );
 
 -- ---------- Level 2: point to level 1 ----------
 
-CREATE OR ALTER TABLE person (
+CREATE  TABLE person (
   person_id NUMBER,
   -- TODO: first_name, last_name, email (UNIQUE), room_number,
   --       dorm_id  NOT NULL FK -> dormitory                    [accommodates]
@@ -82,8 +82,10 @@ CREATE OR ALTER TABLE person (
  e_mail varchar2(30) UNIQUE NOT NULL,
  room_number NUMBER, 
  role VARCHAR2(20) NOT NULL,
+ dorm_id NUMBER,
  CONSTRAINT pk_person PRIMARY KEY(person_id),
- CONSTRAINT fk_dorm_id FOREIGN KEY(dorm_id) REFERENCES dormitory(dorm_id)
+ CONSTRAINT fk_dorm_person FOREIGN KEY(dorm_id) REFERENCES dormitory(dorm_id),
+ CONSTRAINT ck_role_check CHECK(role in ('STUDENT', 'STAFF', 'ADMIN') ) -- ADMİN is not there but for acces granting purposes it is added.
 );
 
 -- DORM ID staffın sorumlu olduğu dorm'u ve student rollü personların yaşadığı dorm
@@ -93,7 +95,7 @@ CREATE OR ALTER TABLE person (
 -- MAINTENANCE fault report ile başlatılan maintenance ile periyodik maintenance arasında kısa süre var ise (e.g. 3 gün) tarihi ileride olan record droplanır
 -- FAULT REPORT yalnız student ve staff rollü personlar tarafından yapılabilir. Yalnız staff rollü personlar statüs değiştirebilir. Statüs accepted olduğunda otomatik 1 hafta sonra tarihli maintenance recordu oluşturulacak.
 
-CREATE OR ALTER TABLE machine (
+CREATE  TABLE machine (
   machine_id NUMBER,        
   -- TODO: machine_label,
   --       dorm_id  NOT NULL FK -> dormitory                    [houses]
@@ -101,89 +103,102 @@ CREATE OR ALTER TABLE machine (
   --       UNIQUE (dorm_id, machine_label)
   machine_label varchar2(20) NOT NULL,
   machine_status varchar(14) NOT NULL,
-  CONSTRAINT pk_machine PRIMARY KEY,
-  CONSTRAINT fk_dorm_id FOREIGN KEY (dorm_id) REFERENCES dormitory(dorm_id),
-  CONSTRAINT uq_machine UNIQUE(machine_label, fk_dorm_id),
-  CONSTRAINT fk_machine_type FOREIGN KEY (machine_type) REFERENCES machine(machine_type),
-  CONSTRAINT ck_status CHECK(machine_status IN ('OPERATIONAL', 'INOPERATIONAL')) 
+  dorm_id NUMBER,
+  type_id NUMBER,
+  CONSTRAINT pk_machine PRIMARY KEY(machine_id),
+  CONSTRAINT fk_dorm_mach FOREIGN KEY (dorm_id) REFERENCES dormitory(dorm_id),
+  CONSTRAINT uq_machine UNIQUE(machine_label, dorm_id),
+  CONSTRAINT fk_machine_type FOREIGN KEY (type_id) REFERENCES machine_type(type_id),
+  CONSTRAINT ck_status_mach CHECK(machine_status IN ('OPERATIONAL', 'INOPERABLE')) 
 );
 
 -- ---------- Level 3: point to level 1-2 ----------
 
-CREATE OR ALTER TABLE maintenance (
+CREATE  TABLE maintenance (
   maintenance_id NUMBER NOT NULL,   
   start_at TIMESTAMP NOT NULL,
   end_at TIMESTAMP,
   reason VARCHAR2(100),
+  person_id NUMBER,
+  machine_id NUMBER
   
-  
+  CONSTRAINT fk_maintainer FOREIGN KEY(person_id) REFERENCES person(person_id),
+  CONSTRAINT fk_mach_id FOREIGN KEY(machine_id) REFERENCES machine(machine_id)
   CONSTRAINT pk_maintenance PRIMARY KEY(maintenance_id),
   CONSTRAINT ck_end_at CHECK (end_at IS NULL OR end_at > start_at)
 );
 
-CREATE OR ALTER TABLE invoice (
+CREATE  TABLE invoice (
   invoice_id NUMBER,        
   billing_month DATE NOT NULL,
   issue_date TIMESTAMP NOT NULL,
   due_date TIMESTAMP NOT NULL,
-  total_amount NUMBER NOT NULL,
-  person_id NUMBER NOT NULL,
+  total_amount NUMBER(10,2) NOT NULL,
+  person_id NUMBER,
   
   
   
   CONSTRAINT pk_invoice PRIMARY KEY(invoice_id),
-  CONSTRAINT fk_person_id FOREIGN KEY(person_id) REFERENCES person(person_id),
+  CONSTRAINT fk_person_invoice FOREIGN KEY(person_id) REFERENCES person(person_id),
   CONSTRAINT uq_std_invoice UNIQUE (billing_month, person_id),
   CONSTRAINT ck_issue_due CHECK (issue_date < due_date),
-  CONSTRAINT ck_total CHECK (total_amount > 0)
+  CONSTRAINT ck_total CHECK (total_amount > 0),
   
-  CONSTRAINT ck_date_of_month CHECK (issue_date = ADD_MONTHS(billing_month, 1 ) + 14) -- ????
+  CONSTRAINT ck_date_of_month CHECK (issue_date = ADD_MONTHS(billing_month, 1 ) + 14), -- ????
   CONSTRAINT ck_billing_month CHECK ( billing_month = TRUNC(billing_month, 'MM'))
 );
 
 -- ---------- Level 4: point to level 1-3 ----------
 
-CREATE OR ALTER TABLE reservation (
+CREATE  TABLE reservation (
   reservation_id NUMBER, 
   reservation_status varchar(10) NOT NULL, 
   created_at TIMESTAMP NOT NULL,   
+  person_id NUMBER,
+  machine_id NUMBER,
+  slot_id NUMBER,
   
   
   CONSTRAINT pk_reservation PRIMARY KEY(reservation_id),
-  CONSTRAINT fk_person_id FOREIGN KEY(person_id) REFERENCES person(person_id),
+  CONSTRAINT fk_person_reserv FOREIGN KEY(person_id) REFERENCES person(person_id),
   CONSTRAINT fk_machine_id FOREIGN KEY(machine_id) REFERENCES machine(machine_id),
   CONSTRAINT fk_slot_id FOREIGN KEY(slot_id) REFERENCES time_slot(slot_id),
-  CONSTRAINT fk_invoice_id FOREIGN KEY(invoice_id) REFERENCES invoice(invoice_id)
-  CONSTRAINT ck_status CHECK(reservation_status IN ('ACTIVE','COMPLETED','CANCELED'))
+  CONSTRAINT ck_status_reserv CHECK(reservation_status IN ('ACTIVE','COMPLETED','CANCELED','ON_HOLD'))
 );
 
-CREATE OR ALTER TABLE payment (
+CREATE  TABLE payment (
   payment_id NUMBER,        
-  paid_at TIMESTAMP,
-  amount NUMBER,
+  paid_at TIMESTAMP NOT NULL,
+  --amount NUMBER,
   method VARCHAR(4) NOT NULL, 
+  invoice_id NUMBER,
+  total_amount NUMBER(10,2),
+  
   CONSTRAINT pk_payment PRIMARY KEY(payment_id),
   CONSTRAINT fk_invoice_id FOREIGN KEY(invoice_id) REFERENCES invoice(invoice_id),
   CONSTRAINT ck_method CHECK(method IN('CASH','CARD')),
+  CONSTRAINT fk_amount FOREIGN KEY(total_amount) REFERENCES invoice(total_amount)
   -- TODO: paid_at, amount, method (CASH / CARD),
   --       invoice_id NOT NULL UNIQUE FK -> invoice             [settles, 1:1]
 );
 
-CREATE OR ALTER TABLE fault_report (
+CREATE  TABLE fault_report (
   report_id NUMBER,
   reported_at DATE NOT NULL,
-  description VARCHAR(50) NOT NULL,sss
-  report_status VARCHAR(9),
+  description VARCHAR(50) NOT NULL,
+  report_status VARCHAR(9) NOT NULL,
+  person_id NUMBER,
+  machine_id NUMBER,
+
   
   CONSTRAINT pk_fault_report PRIMARY KEY(report_id),
   CONSTRAINT fk_person FOREIGN KEY(person_id) REFERENCES person(person_id),
   CONSTRAINT fk_machine FOREIGN KEY(machine_id) REFERENCES machine(machine_id),
-  CONSTRAINT fk_maintenance FOREIGN KEY(maintenance_id) REFERENCES maintenance(maintenance_id),
-  CONSTRAINT ck_status CHECK(report_status IN ('OPEN','ACCEPTED','REJECTED'))
+  CONSTRAINT ck_status_fault CHECK(report_status IN ('OPEN','ACCEPTED','REJECTED'))
 
 );
 
-
+-- TODO add staff and student view
 
 
 -- =====================================================================
