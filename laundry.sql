@@ -54,12 +54,11 @@ CREATE  TABLE dormitory (
 
 
 CREATE  TABLE machine_type (  
-  type_name varchar(6) UNIQUE NOT NULL, 
+  type_name varchar(30) UNIQUE NOT NULL, 
   type_id NUMBER, 
   price_per_slot NUMBER NOT NULL, 
   CONSTRAINT pk_type_label PRIMARY KEY(type_id),
   CONSTRAINT ck_price_per_slot CHECK(price_per_slot > 0)
-  
 );
 
 CREATE  TABLE time_slot (
@@ -85,6 +84,7 @@ CREATE  TABLE person (
  dorm_id NUMBER,
  CONSTRAINT pk_person PRIMARY KEY(person_id),
  CONSTRAINT fk_dorm_person FOREIGN KEY(dorm_id) REFERENCES dormitory(dorm_id),
+ CONSTRAINT ck_person_dorm CHECK(role = 'ADMIN' OR dorm_id IS NOT NULL),
  CONSTRAINT ck_role_check CHECK(role in ('STUDENT', 'STAFF', 'ADMIN') ) -- ADMİN is not there but for acces granting purposes it is added.
 );
 
@@ -103,8 +103,8 @@ CREATE  TABLE machine (
   --       UNIQUE (dorm_id, machine_label)
   machine_label varchar2(20) NOT NULL,
   machine_status varchar(14) NOT NULL,
-  dorm_id NUMBER,
-  type_id NUMBER,
+  dorm_id NUMBER NOT NULL,
+  type_id NUMBER NOT NULL,
   CONSTRAINT pk_machine PRIMARY KEY(machine_id),
   CONSTRAINT fk_dorm_mach FOREIGN KEY (dorm_id) REFERENCES dormitory(dorm_id),
   CONSTRAINT uq_machine UNIQUE(machine_label, dorm_id),
@@ -119,11 +119,10 @@ CREATE  TABLE maintenance (
   start_at TIMESTAMP NOT NULL,
   end_at TIMESTAMP,
   reason VARCHAR2(100),
-  person_id NUMBER,
-  machine_id NUMBER
-  
+  person_id NUMBER NOT NULL,
+  machine_id NUMBER NOT NULL,
   CONSTRAINT fk_maintainer FOREIGN KEY(person_id) REFERENCES person(person_id),
-  CONSTRAINT fk_mach_id FOREIGN KEY(machine_id) REFERENCES machine(machine_id)
+  CONSTRAINT fk_mach_id FOREIGN KEY(machine_id) REFERENCES machine(machine_id),
   CONSTRAINT pk_maintenance PRIMARY KEY(maintenance_id),
   CONSTRAINT ck_end_at CHECK (end_at IS NULL OR end_at > start_at)
 );
@@ -134,16 +133,13 @@ CREATE  TABLE invoice (
   issue_date TIMESTAMP NOT NULL,
   due_date TIMESTAMP NOT NULL,
   total_amount NUMBER(10,2) NOT NULL,
-  person_id NUMBER,
-  
-  
-  
+  person_id NUMBER NOT NULL,
   CONSTRAINT pk_invoice PRIMARY KEY(invoice_id),
   CONSTRAINT fk_person_invoice FOREIGN KEY(person_id) REFERENCES person(person_id),
   CONSTRAINT uq_std_invoice UNIQUE (billing_month, person_id),
+  CONSTRAINT uq_invoice_total UNIQUE (invoice_id, total_amount), -- target of fk_payment_invoice
   CONSTRAINT ck_issue_due CHECK (issue_date < due_date),
   CONSTRAINT ck_total CHECK (total_amount > 0),
-  
   CONSTRAINT ck_date_of_month CHECK (issue_date = ADD_MONTHS(billing_month, 1 ) + 14), -- ????
   CONSTRAINT ck_billing_month CHECK ( billing_month = TRUNC(billing_month, 'MM'))
 );
@@ -154,32 +150,30 @@ CREATE  TABLE reservation (
   reservation_id NUMBER, 
   reservation_status varchar(10) NOT NULL, 
   created_at TIMESTAMP NOT NULL,   
-  person_id NUMBER,
-  machine_id NUMBER,
-  slot_id NUMBER,
-  
-  
+  person_id NUMBER NOT NULL,
+  machine_id NUMBER NOT NULL,
+  slot_id NUMBER NOT NULL,
+  invoice_id NUMBER, -- NULL until the reservation is billed
   CONSTRAINT pk_reservation PRIMARY KEY(reservation_id),
   CONSTRAINT fk_person_reserv FOREIGN KEY(person_id) REFERENCES person(person_id),
   CONSTRAINT fk_machine_id FOREIGN KEY(machine_id) REFERENCES machine(machine_id),
   CONSTRAINT fk_slot_id FOREIGN KEY(slot_id) REFERENCES time_slot(slot_id),
-  CONSTRAINT ck_status_reserv CHECK(reservation_status IN ('ACTIVE','COMPLETED','CANCELED','ON_HOLD'))
+  CONSTRAINT fk_reserv_invoice FOREIGN KEY(invoice_id) REFERENCES invoice(invoice_id),
+  CONSTRAINT ck_reserv_billed CHECK(invoice_id IS NULL OR reservation_status = 'COMPLETED'),
+  CONSTRAINT ck_status_reserv CHECK(reservation_status IN ('ACTIVE','COMPLETED','CANCELLED','ON_HOLD'))
 );
 
 CREATE  TABLE payment (
   payment_id NUMBER,        
   paid_at TIMESTAMP NOT NULL,
-  --amount NUMBER,
+  amount NUMBER(10,2) NOT NULL,
   method VARCHAR(4) NOT NULL, 
-  invoice_id NUMBER,
-  total_amount NUMBER(10,2),
-  
+  invoice_id NUMBER NOT NULL,
   CONSTRAINT pk_payment PRIMARY KEY(payment_id),
-  CONSTRAINT fk_invoice_id FOREIGN KEY(invoice_id) REFERENCES invoice(invoice_id),
-  CONSTRAINT ck_method CHECK(method IN('CASH','CARD')),
-  CONSTRAINT fk_amount FOREIGN KEY(total_amount) REFERENCES invoice(total_amount)
-  -- TODO: paid_at, amount, method (CASH / CARD),
-  --       invoice_id NOT NULL UNIQUE FK -> invoice             [settles, 1:1]
+  CONSTRAINT uq_payment_invoice UNIQUE(invoice_id), -- one-to-one, an invoice is paid once
+  -- amount must equal the total_amount of the same invoice (BR13)
+  CONSTRAINT fk_payment_invoice FOREIGN KEY(invoice_id, amount) REFERENCES invoice(invoice_id, total_amount),
+  CONSTRAINT ck_method CHECK(method IN('CASH','CARD'))
 );
 
 CREATE  TABLE fault_report (
@@ -187,15 +181,14 @@ CREATE  TABLE fault_report (
   reported_at DATE NOT NULL,
   description VARCHAR(50) NOT NULL,
   report_status VARCHAR(9) NOT NULL,
-  person_id NUMBER,
-  machine_id NUMBER,
-
-  
+  person_id NUMBER NOT NULL,
+  machine_id NUMBER NOT NULL,
+  maintenance_id NUMBER, -- set when the report is ACCEPTED
   CONSTRAINT pk_fault_report PRIMARY KEY(report_id),
   CONSTRAINT fk_person FOREIGN KEY(person_id) REFERENCES person(person_id),
   CONSTRAINT fk_machine FOREIGN KEY(machine_id) REFERENCES machine(machine_id),
+  CONSTRAINT fk_fault_maint FOREIGN KEY(maintenance_id) REFERENCES maintenance(maintenance_id),
   CONSTRAINT ck_status_fault CHECK(report_status IN ('OPEN','ACCEPTED','REJECTED'))
-
 );
 
 -- TODO add staff and student view
